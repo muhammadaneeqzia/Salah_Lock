@@ -1,0 +1,30 @@
+/// Semantic route names for GoRouter.
+abstract final class RouteNames {
+  static const String splash = 'splash';
+  static const String onboarding = 'onboarding';
+  static const String authWelcome = 'authWelcome';
+  static const String authLogin = 'authLogin';
+  static const String authSignup = 'authSignup';
+  static const String authForgotPassword = 'authForgotPassword';
+  static const String authOtp = 'authOtp';
+  static const String permissions = 'permissions';
+  static const String mainShell = 'mainShell';
+  static const String home = 'home';
+  static const String prayer = 'prayer';
+  static const String lockStatus = 'lockStatus';
+  static const String streaks = 'streaks';
+  static const String profile = 'profile';
+  static const String designShowcase = 'designShowcase';
+  static const String settingsNotifications = 'settingsNotifications';
+  static const String settingsPrayer = 'settingsPrayer';
+  static const String settingsPrivacy = 'settingsPrivacy';
+  static const String featureDhikr = 'featureDhikr';
+  static const String featureInsights = 'featureInsights';
+  static const String featureQibla = 'featureQibla';
+  static const String profileEdit = 'profileEdit';
+  static const String helpCenter = 'helpCenter';
+  static const String featureMosques = 'featureMosques';
+  static const String featureCalendar = 'featureCalendar';
+  static const String featureZakat = 'featureZakat';
+  static const String featureDua = 'featureDua';
+}

@@ -1,0 +1,1755 @@
+-- =============================================================================
+-- SalahLock — complete Supabase schema (Supabase Dashboard → SQL Editor)
+-- =============================================================================
+--
+-- NEW PROJECT: paste this entire file and Run once.
+--
+-- ALREADY RAN SECTIONS 1–11? Run only from the section you need:
+--   12 → notifications, achievements, insights, prayer prefs
+--   13 → adhan_tone, islamic_events, prayer history RPC
+--   14 → saved duas, Ramadan fasting
+--   15 → prayer reflections
+--   16 → extra islamic events (re-seed safe)
+--   17 → backfill existing users (safe to re-run)
+--
+-- After schema: run Section 17 backfill once for old accounts.
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- 1. USERS (profile — one row per auth user)
+-- -----------------------------------------------------------------------------
+create table if not exists public.users (
+  id uuid primary key references auth.users (id) on delete cascade,
+  email text not null,
+  full_name text not null default '',
+  phone text default '',
+  city text default '',
+  avatar_url text,
+  latitude double precision,
+  longitude double precision,
+  prayer_calc_method int not null default 1,
+  streak_count int not null default 0,
+  focus_session_enabled boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists users_email_idx on public.users (email);
+
+alter table public.users enable row level security;
+
+drop policy if exists "Users read own row" on public.users;
+create policy "Users read own row"
+  on public.users for select
+  using (auth.uid() = id);
+
+drop policy if exists "Users insert own row" on public.users;
+create policy "Users insert own row"
+  on public.users for insert
+  with check (auth.uid() = id);
+
+drop policy if exists "Users update own row" on public.users;
+create policy "Users update own row"
+  on public.users for update
+  using (auth.uid() = id);
+
+-- -----------------------------------------------------------------------------
+-- 2. DAILY PRAYER LOGS (per user, per day, per salah — isolated by user_id)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_prayer_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  prayer_name text not null,
+  prayer_date date not null default (timezone('utc', now()))::date,
+  status text not null default 'pending',
+  completed_at timestamptz,
+  on_time boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint user_prayer_logs_name_check
+    check (prayer_name in ('Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha')),
+  constraint user_prayer_logs_status_check
+    check (status in ('pending', 'active', 'completed', 'missed')),
+  constraint user_prayer_logs_unique_day
+    unique (user_id, prayer_name, prayer_date)
+);
+
+create index if not exists user_prayer_logs_user_date_idx
+  on public.user_prayer_logs (user_id, prayer_date desc);
+
+alter table public.user_prayer_logs enable row level security;
+
+drop policy if exists "Prayer logs select own" on public.user_prayer_logs;
+create policy "Prayer logs select own"
+  on public.user_prayer_logs for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "Prayer logs insert own" on public.user_prayer_logs;
+create policy "Prayer logs insert own"
+  on public.user_prayer_logs for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Prayer logs update own" on public.user_prayer_logs;
+create policy "Prayer logs update own"
+  on public.user_prayer_logs for update
+  using (auth.uid() = user_id);
+
+drop policy if exists "Prayer logs delete own" on public.user_prayer_logs;
+create policy "Prayer logs delete own"
+  on public.user_prayer_logs for delete
+  using (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 3. LOCKED APPS (per user)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_locked_apps (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  app_name text not null,
+  is_active boolean not null default true,
+  locked_since timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists user_locked_apps_user_idx
+  on public.user_locked_apps (user_id)
+  where is_active = true;
+
+alter table public.user_locked_apps enable row level security;
+
+drop policy if exists "Locked apps select own" on public.user_locked_apps;
+create policy "Locked apps select own"
+  on public.user_locked_apps for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "Locked apps insert own" on public.user_locked_apps;
+create policy "Locked apps insert own"
+  on public.user_locked_apps for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Locked apps update own" on public.user_locked_apps;
+create policy "Locked apps update own"
+  on public.user_locked_apps for update
+  using (auth.uid() = user_id);
+
+drop policy if exists "Locked apps delete own" on public.user_locked_apps;
+create policy "Locked apps delete own"
+  on public.user_locked_apps for delete
+  using (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 4. WEEKLY ACTIVITY (home chart — 0.0 to 1.0 per day, per user)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_weekly_activity (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  activity_date date not null,
+  score numeric(4, 3) not null default 0,
+  created_at timestamptz not null default now(),
+  constraint user_weekly_activity_score_check
+    check (score >= 0 and score <= 1),
+  constraint user_weekly_activity_unique
+    unique (user_id, activity_date)
+);
+
+create index if not exists user_weekly_activity_user_date_idx
+  on public.user_weekly_activity (user_id, activity_date desc);
+
+alter table public.user_weekly_activity enable row level security;
+
+drop policy if exists "Weekly activity select own" on public.user_weekly_activity;
+create policy "Weekly activity select own"
+  on public.user_weekly_activity for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "Weekly activity insert own" on public.user_weekly_activity;
+create policy "Weekly activity insert own"
+  on public.user_weekly_activity for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Weekly activity update own" on public.user_weekly_activity;
+create policy "Weekly activity update own"
+  on public.user_weekly_activity for update
+  using (auth.uid() = user_id);
+
+drop policy if exists "Weekly activity delete own" on public.user_weekly_activity;
+create policy "Weekly activity delete own"
+  on public.user_weekly_activity for delete
+  using (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 5. DAILY SUMMARY (locked minutes etc. — per user per day)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_daily_summary (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  summary_date date not null default (timezone('utc', now()))::date,
+  locked_minutes int not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, summary_date)
+);
+
+alter table public.user_daily_summary enable row level security;
+
+drop policy if exists "Daily summary select own" on public.user_daily_summary;
+create policy "Daily summary select own"
+  on public.user_daily_summary for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "Daily summary insert own" on public.user_daily_summary;
+create policy "Daily summary insert own"
+  on public.user_daily_summary for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Daily summary update own" on public.user_daily_summary;
+create policy "Daily summary update own"
+  on public.user_daily_summary for update
+  using (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 6. SHARED TRIGGERS
+-- -----------------------------------------------------------------------------
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists users_set_updated_at on public.users;
+create trigger users_set_updated_at
+  before update on public.users
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists user_prayer_logs_set_updated_at on public.user_prayer_logs;
+create trigger user_prayer_logs_set_updated_at
+  before update on public.user_prayer_logs
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists user_daily_summary_set_updated_at on public.user_daily_summary;
+create trigger user_daily_summary_set_updated_at
+  before update on public.user_daily_summary
+  for each row execute function public.set_updated_at();
+
+-- -----------------------------------------------------------------------------
+-- 7. AUTH → auto profile + seed home data for NEW users only
+-- -----------------------------------------------------------------------------
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.users (id, email, full_name, city, latitude, longitude)
+  values (
+    new.id,
+    new.email,
+    coalesce(new.raw_user_meta_data->>'full_name', ''),
+    'Karachi, Pakistan',
+    24.8607,
+    67.0011
+  )
+  on conflict (id) do update
+    set email = excluded.email,
+        full_name = coalesce(nullif(excluded.full_name, ''), public.users.full_name),
+        updated_at = now();
+
+  perform public.seed_user_home_data(new.id);
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Seed today's 5 prayers + 7-day activity + daily summary + demo locked apps
+create or replace function public.seed_user_home_data(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date;
+  i int;
+  prayer_names text[] := array['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+  p text;
+begin
+  d := (timezone('utc', now()))::date;
+
+  foreach p in array prayer_names loop
+    insert into public.user_prayer_logs (user_id, prayer_name, prayer_date, status)
+    values (p_user_id, p, d, 'pending')
+    on conflict (user_id, prayer_name, prayer_date) do nothing;
+  end loop;
+
+  insert into public.user_daily_summary (user_id, summary_date, locked_minutes)
+  values (p_user_id, d, 0)
+  on conflict (user_id, summary_date) do nothing;
+
+  for i in 0..6 loop
+    insert into public.user_weekly_activity (user_id, activity_date, score)
+    values (p_user_id, d - i, 0)
+    on conflict (user_id, activity_date) do nothing;
+  end loop;
+
+  insert into public.user_locked_apps (user_id, app_name)
+  select p_user_id, v.app_name
+  from (values ('Instagram'), ('TikTok'), ('YouTube')) as v(app_name)
+  where not exists (
+    select 1 from public.user_locked_apps a
+    where a.user_id = p_user_id and a.is_active = true
+  );
+end;
+$$;
+
+-- Ensure today exists (call from app on home open)
+create or replace function public.ensure_today_prayer_logs()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform public.seed_user_home_data(auth.uid());
+end;
+$$;
+
+grant execute on function public.ensure_today_prayer_logs() to authenticated;
+
+-- Mark current prayer active + sync statuses from client
+create or replace function public.sync_active_prayer(p_active_name text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := (timezone('utc', now()))::date;
+  p text;
+begin
+  if p_active_name is null then
+    return;
+  end if;
+
+  perform public.ensure_today_prayer_logs();
+
+  update public.user_prayer_logs
+  set status = 'pending', updated_at = now()
+  where user_id = auth.uid()
+    and prayer_date = d
+    and status = 'active';
+
+  update public.user_prayer_logs
+  set status = 'active', updated_at = now()
+  where user_id = auth.uid()
+    and prayer_date = d
+    and prayer_name = p_active_name
+    and status in ('pending', 'active');
+end;
+$$;
+
+grant execute on function public.sync_active_prayer(text) to authenticated;
+
+-- Complete a prayer (Verify button)
+create or replace function public.complete_prayer(p_prayer_name text, p_on_time boolean default true)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := (timezone('utc', now()))::date;
+  done int;
+begin
+  perform public.ensure_today_prayer_logs();
+
+  update public.user_prayer_logs
+  set
+    status = 'completed',
+    completed_at = now(),
+    on_time = p_on_time,
+    updated_at = now()
+  where user_id = auth.uid()
+    and prayer_date = d
+    and prayer_name = p_prayer_name;
+
+  select count(*)::int into done
+  from public.user_prayer_logs
+  where user_id = auth.uid()
+    and prayer_date = d
+    and status = 'completed';
+
+  update public.users
+  set streak_count = greatest(streak_count, done),
+      updated_at = now()
+  where id = auth.uid();
+
+  update public.user_weekly_activity
+  set score = least(1, done::numeric / 5)
+  where user_id = auth.uid()
+    and activity_date = d;
+end;
+$$;
+
+grant execute on function public.complete_prayer(text, boolean) to authenticated;
+
+-- Toggle focus session on users row
+create or replace function public.set_focus_session(p_enabled boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.users
+  set focus_session_enabled = p_enabled, updated_at = now()
+  where id = auth.uid();
+end;
+$$;
+
+grant execute on function public.set_focus_session(boolean) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 8. REALTIME (live home updates)
+-- -----------------------------------------------------------------------------
+alter table public.user_prayer_logs replica identity full;
+alter table public.user_locked_apps replica identity full;
+alter table public.user_weekly_activity replica identity full;
+alter table public.user_daily_summary replica identity full;
+alter table public.users replica identity full;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_prayer_logs;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_locked_apps;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_weekly_activity;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_daily_summary;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.users;
+exception when duplicate_object then null;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- 9. MIGRATION HELPERS (safe if tables already existed)
+-- -----------------------------------------------------------------------------
+alter table public.users add column if not exists city text default '';
+alter table public.users add column if not exists latitude double precision;
+alter table public.users add column if not exists longitude double precision;
+alter table public.users add column if not exists prayer_calc_method int not null default 1;
+alter table public.users add column if not exists streak_count int not null default 0;
+alter table public.users add column if not exists focus_session_enabled boolean not null default false;
+
+-- Backfill home data for existing accounts (run once after schema)
+-- select public.seed_user_home_data(id) from auth.users;
+
+-- -----------------------------------------------------------------------------
+-- 10. APP LOCK — sessions, verifications, package-based blocked apps
+-- -----------------------------------------------------------------------------
+alter table public.users add column if not exists app_lock_enabled boolean not null default true;
+
+alter table public.user_locked_apps add column if not exists package_name text;
+alter table public.user_locked_apps add column if not exists icon_name text;
+
+create unique index if not exists user_locked_apps_user_package_idx
+  on public.user_locked_apps (user_id, package_name)
+  where package_name is not null and is_active = true;
+
+create table if not exists public.user_lock_sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  prayer_name text not null,
+  prayer_date date not null default (timezone('utc', now()))::date,
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  status text not null default 'active',
+  locked_minutes int not null default 0,
+  constraint user_lock_sessions_status_check
+    check (status in ('active', 'unlocked', 'expired')),
+  constraint user_lock_sessions_unique_active
+    unique (user_id, prayer_name, prayer_date)
+);
+
+create index if not exists user_lock_sessions_user_idx
+  on public.user_lock_sessions (user_id, prayer_date desc);
+
+alter table public.user_lock_sessions enable row level security;
+
+drop policy if exists "Lock sessions select own" on public.user_lock_sessions;
+create policy "Lock sessions select own"
+  on public.user_lock_sessions for select using (auth.uid() = user_id);
+
+drop policy if exists "Lock sessions insert own" on public.user_lock_sessions;
+create policy "Lock sessions insert own"
+  on public.user_lock_sessions for insert with check (auth.uid() = user_id);
+
+drop policy if exists "Lock sessions update own" on public.user_lock_sessions;
+create policy "Lock sessions update own"
+  on public.user_lock_sessions for update using (auth.uid() = user_id);
+
+create table if not exists public.prayer_verifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  prayer_name text not null,
+  prayer_date date not null default (timezone('utc', now()))::date,
+  approved boolean not null default false,
+  confidence numeric(4, 3),
+  ai_summary text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists prayer_verifications_user_date_idx
+  on public.prayer_verifications (user_id, prayer_date desc);
+
+alter table public.prayer_verifications enable row level security;
+
+drop policy if exists "Verifications select own" on public.prayer_verifications;
+create policy "Verifications select own"
+  on public.prayer_verifications for select using (auth.uid() = user_id);
+
+drop policy if exists "Verifications insert own" on public.prayer_verifications;
+create policy "Verifications insert own"
+  on public.prayer_verifications for insert with check (auth.uid() = user_id);
+
+-- Start lock when prayer becomes active
+create or replace function public.start_prayer_lock_session(p_prayer_name text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := (timezone('utc', now()))::date;
+  sid uuid;
+begin
+  perform public.ensure_today_prayer_logs();
+  perform public.sync_active_prayer(p_prayer_name);
+
+  insert into public.user_lock_sessions (user_id, prayer_name, prayer_date, status)
+  values (auth.uid(), p_prayer_name, d, 'active')
+  on conflict (user_id, prayer_name, prayer_date)
+  do update set status = 'active', started_at = now(), ended_at = null
+  returning id into sid;
+
+  return sid;
+end;
+$$;
+
+grant execute on function public.start_prayer_lock_session(text) to authenticated;
+
+create or replace function public.end_active_lock_sessions()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.user_lock_sessions
+  set status = 'expired', ended_at = now()
+  where user_id = auth.uid() and status = 'active';
+end;
+$$;
+
+grant execute on function public.end_active_lock_sessions() to authenticated;
+
+-- End lock + mark prayer complete after AI verification
+create or replace function public.unlock_after_prayer_verification(
+  p_prayer_name text,
+  p_approved boolean,
+  p_confidence numeric,
+  p_summary text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := (timezone('utc', now()))::date;
+begin
+  insert into public.prayer_verifications (
+    user_id, prayer_name, prayer_date, approved, confidence, ai_summary
+  )
+  values (auth.uid(), p_prayer_name, d, p_approved, p_confidence, p_summary);
+
+  if p_approved then
+    perform public.complete_prayer(p_prayer_name, true);
+
+    update public.user_lock_sessions
+    set
+      status = 'unlocked',
+      ended_at = now(),
+      locked_minutes = greatest(
+        0,
+        extract(epoch from (now() - started_at))::int / 60
+      )
+    where user_id = auth.uid()
+      and prayer_name = p_prayer_name
+      and prayer_date = d;
+
+    update public.user_daily_summary
+    set locked_minutes = locked_minutes + greatest(
+      1,
+      (select locked_minutes from public.user_lock_sessions
+       where user_id = auth.uid() and prayer_name = p_prayer_name and prayer_date = d)
+    )
+    where user_id = auth.uid() and summary_date = d;
+  end if;
+end;
+$$;
+
+grant execute on function public.unlock_after_prayer_verification(
+  text, boolean, numeric, text
+) to authenticated;
+
+-- Remove demo locked apps from seed (user picks their own)
+create or replace function public.seed_user_home_data(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date;
+  i int;
+  prayer_names text[] := array['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+  p text;
+begin
+  d := (timezone('utc', now()))::date;
+
+  foreach p in array prayer_names loop
+    insert into public.user_prayer_logs (user_id, prayer_name, prayer_date, status)
+    values (p_user_id, p, d, 'pending')
+    on conflict (user_id, prayer_name, prayer_date) do nothing;
+  end loop;
+
+  insert into public.user_daily_summary (user_id, summary_date, locked_minutes)
+  values (p_user_id, d, 0)
+  on conflict (user_id, summary_date) do nothing;
+
+  for i in 0..6 loop
+    insert into public.user_weekly_activity (user_id, activity_date, score)
+    values (p_user_id, d - i, 0)
+    on conflict (user_id, activity_date) do nothing;
+  end loop;
+end;
+$$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_lock_sessions;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.prayer_verifications;
+exception when duplicate_object then null;
+end $$;
+
+alter table public.user_lock_sessions replica identity full;
+alter table public.prayer_verifications replica identity full;
+
+-- -----------------------------------------------------------------------------
+-- 11. TASBEEH (per-user dhikr counters — realtime sync)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_tasbeeh (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  title text not null,
+  arabic_label text default '',
+  count int not null default 0,
+  target_count int,
+  total_lifetime int not null default 0,
+  is_pinned boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists user_tasbeeh_user_idx
+  on public.user_tasbeeh (user_id, updated_at desc);
+
+alter table public.user_tasbeeh enable row level security;
+
+drop policy if exists "Tasbeeh select own" on public.user_tasbeeh;
+create policy "Tasbeeh select own"
+  on public.user_tasbeeh for select using (auth.uid() = user_id);
+
+drop policy if exists "Tasbeeh insert own" on public.user_tasbeeh;
+create policy "Tasbeeh insert own"
+  on public.user_tasbeeh for insert with check (auth.uid() = user_id);
+
+drop policy if exists "Tasbeeh update own" on public.user_tasbeeh;
+create policy "Tasbeeh update own"
+  on public.user_tasbeeh for update using (auth.uid() = user_id);
+
+drop policy if exists "Tasbeeh delete own" on public.user_tasbeeh;
+create policy "Tasbeeh delete own"
+  on public.user_tasbeeh for delete using (auth.uid() = user_id);
+
+drop trigger if exists user_tasbeeh_set_updated_at on public.user_tasbeeh;
+create trigger user_tasbeeh_set_updated_at
+  before update on public.user_tasbeeh
+  for each row execute function public.set_updated_at();
+
+create or replace function public.seed_default_tasbeeh(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (select 1 from public.user_tasbeeh where user_id = p_user_id) then
+    insert into public.user_tasbeeh (user_id, title, arabic_label, target_count, is_pinned)
+    values
+      (p_user_id, 'SubhanAllah', 'سُبْحَانَ اللّٰهِ', 33, true),
+      (p_user_id, 'Alhamdulillah', 'الْحَمْدُ لِلّٰهِ', 33, false),
+      (p_user_id, 'Allahu Akbar', 'اللّٰهُ أَكْبَرُ', 34, false);
+  end if;
+end;
+$$;
+
+create or replace function public.increment_tasbeeh(p_tasbeeh_id uuid)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  new_count int;
+begin
+  update public.user_tasbeeh
+  set
+    count = count + 1,
+    total_lifetime = total_lifetime + 1,
+    updated_at = now()
+  where id = p_tasbeeh_id and user_id = auth.uid()
+  returning count into new_count;
+  return coalesce(new_count, 0);
+end;
+$$;
+
+grant execute on function public.increment_tasbeeh(uuid) to authenticated;
+
+create or replace function public.reset_tasbeeh(p_tasbeeh_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.user_tasbeeh
+  set count = 0, updated_at = now()
+  where id = p_tasbeeh_id and user_id = auth.uid();
+end;
+$$;
+
+grant execute on function public.reset_tasbeeh(uuid) to authenticated;
+
+create or replace function public.ensure_my_tasbeeh()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform public.seed_default_tasbeeh(auth.uid());
+end;
+$$;
+
+grant execute on function public.ensure_my_tasbeeh() to authenticated;
+
+-- extend home seed
+create or replace function public.seed_user_home_data(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date;
+  i int;
+  prayer_names text[] := array['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+  p text;
+begin
+  d := (timezone('utc', now()))::date;
+
+  foreach p in array prayer_names loop
+    insert into public.user_prayer_logs (user_id, prayer_name, prayer_date, status)
+    values (p_user_id, p, d, 'pending')
+    on conflict (user_id, prayer_name, prayer_date) do nothing;
+  end loop;
+
+  insert into public.user_daily_summary (user_id, summary_date, locked_minutes)
+  values (p_user_id, d, 0)
+  on conflict (user_id, summary_date) do nothing;
+
+  for i in 0..6 loop
+    insert into public.user_weekly_activity (user_id, activity_date, score)
+    values (p_user_id, d - i, 0)
+    on conflict (user_id, activity_date) do nothing;
+  end loop;
+
+  perform public.seed_default_tasbeeh(p_user_id);
+end;
+$$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_tasbeeh;
+exception when duplicate_object then null;
+end $$;
+
+alter table public.user_tasbeeh replica identity full;
+
+-- Backfill tasbeeh for existing users:
+-- select public.seed_default_tasbeeh(id) from auth.users;
+
+-- =============================================================================
+-- 12. ADVANCED — prayer prefs, cloud notifications, insights, achievements
+-- =============================================================================
+
+alter table public.users add column if not exists asr_juristic_method int not null default 0;
+alter table public.users add column if not exists iqamah_offset_minutes int not null default 0;
+alter table public.users add column if not exists mosque_mode_enabled boolean not null default false;
+alter table public.users add column if not exists timezone_name text default '';
+
+alter table public.users drop constraint if exists users_asr_juristic_check;
+alter table public.users add constraint users_asr_juristic_check
+  check (asr_juristic_method in (0, 1));
+
+alter table public.users drop constraint if exists users_iqamah_offset_check;
+alter table public.users add constraint users_iqamah_offset_check
+  check (iqamah_offset_minutes >= 0 and iqamah_offset_minutes <= 60);
+
+-- Cloud-synced notification preferences (per device account)
+create table if not exists public.user_notification_settings (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  prayer_reminders boolean not null default true,
+  adhan_sound boolean not null default true,
+  adhan_all_prayers boolean not null default false,
+  pre_prayer_minutes int not null default 10,
+  focus_alerts boolean not null default false,
+  streak_milestones boolean not null default true,
+  updated_at timestamptz not null default now(),
+  constraint pre_prayer_minutes_check
+    check (pre_prayer_minutes in (0, 5, 10, 15, 30))
+);
+
+alter table public.user_notification_settings enable row level security;
+
+drop policy if exists "Notification settings select own" on public.user_notification_settings;
+create policy "Notification settings select own"
+  on public.user_notification_settings for select using (auth.uid() = user_id);
+
+drop policy if exists "Notification settings upsert own" on public.user_notification_settings;
+create policy "Notification settings upsert own"
+  on public.user_notification_settings for insert with check (auth.uid() = user_id);
+
+drop policy if exists "Notification settings update own" on public.user_notification_settings;
+create policy "Notification settings update own"
+  on public.user_notification_settings for update using (auth.uid() = user_id);
+
+-- Earned badges (synced across devices)
+create table if not exists public.user_achievements (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  badge_key text not null,
+  title text not null,
+  earned_at timestamptz not null default now(),
+  constraint user_achievements_unique unique (user_id, badge_key)
+);
+
+create index if not exists user_achievements_user_idx
+  on public.user_achievements (user_id, earned_at desc);
+
+alter table public.user_achievements enable row level security;
+
+drop policy if exists "Achievements select own" on public.user_achievements;
+create policy "Achievements select own"
+  on public.user_achievements for select using (auth.uid() = user_id);
+
+drop policy if exists "Achievements insert own" on public.user_achievements;
+create policy "Achievements insert own"
+  on public.user_achievements for insert with check (auth.uid() = user_id);
+
+-- Consecutive days with all 5 salah completed
+create or replace function public.recalculate_user_streak()
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  streak int := 0;
+  d date;
+  done int;
+begin
+  if uid is null then return 0; end if;
+
+  d := (timezone('utc', now()))::date;
+
+  loop
+    select count(*)::int into done
+    from public.user_prayer_logs
+    where user_id = uid
+      and prayer_date = d
+      and status = 'completed';
+
+    exit when done < 5;
+    streak := streak + 1;
+    d := d - 1;
+  end loop;
+
+  update public.users
+  set streak_count = streak, updated_at = now()
+  where id = uid;
+
+  return streak;
+end;
+$$;
+
+grant execute on function public.recalculate_user_streak() to authenticated;
+
+-- Award badges after prayer completion
+create or replace function public.check_and_award_achievements()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  s int;
+  fajr_done boolean;
+  verif_count int;
+begin
+  if uid is null then return; end if;
+
+  select streak_count into s from public.users where id = uid;
+
+  if s >= 7 then
+    insert into public.user_achievements (user_id, badge_key, title)
+    values (uid, 'streak_7', '7 Day Streak')
+    on conflict (user_id, badge_key) do nothing;
+  end if;
+
+  if s >= 30 then
+    insert into public.user_achievements (user_id, badge_key, title)
+    values (uid, 'streak_30', '30 Day Streak')
+    on conflict (user_id, badge_key) do nothing;
+  end if;
+
+  select exists (
+    select 1 from public.user_prayer_logs
+    where user_id = uid
+      and prayer_date = (timezone('utc', now()))::date
+      and prayer_name = 'Fajr'
+      and status = 'completed'
+  ) into fajr_done;
+
+  if fajr_done then
+    insert into public.user_achievements (user_id, badge_key, title)
+    values (uid, 'fajr_hero', 'Fajr Hero')
+    on conflict (user_id, badge_key) do nothing;
+  end if;
+
+  select count(*)::int into verif_count
+  from public.prayer_verifications
+  where user_id = uid and approved = true;
+
+  if verif_count >= 5 then
+    insert into public.user_achievements (user_id, badge_key, title)
+    values (uid, 'verified_5', 'Verified Salah')
+    on conflict (user_id, badge_key) do nothing;
+  end if;
+end;
+$$;
+
+grant execute on function public.check_and_award_achievements() to authenticated;
+
+-- Prayer analytics for Insights screen
+create or replace function public.get_prayer_insights(p_days int default 30)
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  from_d date;
+  total_slots int;
+  completed int;
+  on_time int;
+  daily json;
+begin
+  if uid is null then
+    return json_build_object('error', 'not_authenticated');
+  end if;
+
+  from_d := (timezone('utc', now()))::date - greatest(1, least(p_days, 90));
+
+  select
+    count(*)::int,
+    count(*) filter (where status = 'completed')::int,
+    count(*) filter (where status = 'completed' and on_time = true)::int
+  into total_slots, completed, on_time
+  from public.user_prayer_logs
+  where user_id = uid and prayer_date >= from_d;
+
+  select coalesce(json_agg(row_to_json(t)), '[]'::json) into daily
+  from (
+    select
+      prayer_date as date,
+      count(*) filter (where status = 'completed')::int as completed,
+      5 as total
+    from public.user_prayer_logs
+    where user_id = uid and prayer_date >= from_d
+    group by prayer_date
+    order by prayer_date desc
+    limit 30
+  ) t;
+
+  return json_build_object(
+    'days', p_days,
+    'total_slots', total_slots,
+    'completed', completed,
+    'on_time', on_time,
+    'completion_rate', case when total_slots > 0 then round(completed::numeric / total_slots, 3) else 0 end,
+    'on_time_rate', case when completed > 0 then round(on_time::numeric / completed, 3) else 0 end,
+    'streak_count', (select streak_count from public.users where id = uid),
+    'daily', daily
+  );
+end;
+$$;
+
+grant execute on function public.get_prayer_insights(int) to authenticated;
+
+-- Upsert notification prefs from app
+create or replace function public.upsert_notification_settings(
+  p_prayer_reminders boolean,
+  p_adhan_sound boolean,
+  p_adhan_all_prayers boolean,
+  p_pre_prayer_minutes int,
+  p_focus_alerts boolean,
+  p_streak_milestones boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.user_notification_settings (
+    user_id,
+    prayer_reminders,
+    adhan_sound,
+    adhan_all_prayers,
+    pre_prayer_minutes,
+    focus_alerts,
+    streak_milestones
+  )
+  values (
+    auth.uid(),
+    p_prayer_reminders,
+    p_adhan_sound,
+    p_adhan_all_prayers,
+    p_pre_prayer_minutes,
+    p_focus_alerts,
+    p_streak_milestones
+  )
+  on conflict (user_id) do update set
+    prayer_reminders = excluded.prayer_reminders,
+    adhan_sound = excluded.adhan_sound,
+    adhan_all_prayers = excluded.adhan_all_prayers,
+    pre_prayer_minutes = excluded.pre_prayer_minutes,
+    focus_alerts = excluded.focus_alerts,
+    streak_milestones = excluded.streak_milestones,
+    updated_at = now();
+end;
+$$;
+
+grant execute on function public.upsert_notification_settings(boolean, boolean, boolean, int, boolean, boolean) to authenticated;
+
+-- Prayer calculation prefs
+create or replace function public.update_prayer_preferences(
+  p_asr_juristic int default null,
+  p_iqamah_offset int default null,
+  p_mosque_mode boolean default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.users
+  set
+    asr_juristic_method = coalesce(p_asr_juristic, asr_juristic_method),
+    iqamah_offset_minutes = coalesce(p_iqamah_offset, iqamah_offset_minutes),
+    mosque_mode_enabled = coalesce(p_mosque_mode, mosque_mode_enabled),
+    updated_at = now()
+  where id = auth.uid();
+end;
+$$;
+
+grant execute on function public.update_prayer_preferences(int, int, boolean) to authenticated;
+
+-- Improved complete_prayer: real streak + achievements
+create or replace function public.complete_prayer(p_prayer_name text, p_on_time boolean default true)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := (timezone('utc', now()))::date;
+  done int;
+begin
+  perform public.ensure_today_prayer_logs();
+
+  update public.user_prayer_logs
+  set
+    status = 'completed',
+    completed_at = now(),
+    on_time = p_on_time,
+    updated_at = now()
+  where user_id = auth.uid()
+    and prayer_date = d
+    and prayer_name = p_prayer_name;
+
+  select count(*)::int into done
+  from public.user_prayer_logs
+  where user_id = auth.uid()
+    and prayer_date = d
+    and status = 'completed';
+
+  update public.user_weekly_activity
+  set score = least(1, done::numeric / 5)
+  where user_id = auth.uid()
+    and activity_date = d;
+
+  perform public.recalculate_user_streak();
+  perform public.check_and_award_achievements();
+end;
+$$;
+
+-- Seed notification row with home data
+create or replace function public.seed_user_home_data(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date;
+  i int;
+  prayer_names text[] := array['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+  p text;
+begin
+  d := (timezone('utc', now()))::date;
+
+  foreach p in array prayer_names loop
+    insert into public.user_prayer_logs (user_id, prayer_name, prayer_date, status)
+    values (p_user_id, p, d, 'pending')
+    on conflict (user_id, prayer_name, prayer_date) do nothing;
+  end loop;
+
+  insert into public.user_daily_summary (user_id, summary_date, locked_minutes)
+  values (p_user_id, d, 0)
+  on conflict (user_id, summary_date) do nothing;
+
+  for i in 0..6 loop
+    insert into public.user_weekly_activity (user_id, activity_date, score)
+    values (p_user_id, d - i, 0)
+    on conflict (user_id, activity_date) do nothing;
+  end loop;
+
+  insert into public.user_notification_settings (user_id)
+  values (p_user_id)
+  on conflict (user_id) do nothing;
+
+  perform public.seed_default_tasbeeh(p_user_id);
+end;
+$$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_notification_settings;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_achievements;
+exception when duplicate_object then null;
+end $$;
+
+alter table public.user_notification_settings replica identity full;
+alter table public.user_achievements replica identity full;
+
+-- Backfill for existing users:
+-- insert into public.user_notification_settings (user_id)
+-- select id from auth.users on conflict do nothing;
+-- select public.recalculate_user_streak() from auth.users; -- run per session via app
+
+-- =============================================================================
+-- 13. PROFESSIONAL — prayer history, adhan tone, Islamic events reference
+-- =============================================================================
+
+alter table public.user_notification_settings
+  add column if not exists adhan_tone text not null default 'default';
+
+alter table public.user_notification_settings drop constraint if exists adhan_tone_check;
+alter table public.user_notification_settings add constraint adhan_tone_check
+  check (adhan_tone in ('default', 'classic', 'short', 'silent'));
+
+-- Reference Islamic occasions (Gregorian approximations; confirm locally)
+create table if not exists public.islamic_events (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  description text not null default '',
+  hijri_month int not null check (hijri_month between 1 and 12),
+  hijri_day int not null check (hijri_day between 1 and 30),
+  category text not null default 'occasion',
+  is_major boolean not null default false,
+  sort_order int not null default 0,
+  constraint islamic_events_title_unique unique (title)
+);
+
+alter table public.islamic_events enable row level security;
+
+drop policy if exists "Islamic events read all" on public.islamic_events;
+create policy "Islamic events read all"
+  on public.islamic_events for select
+  using (true);
+
+insert into public.islamic_events (title, description, hijri_month, hijri_day, category, is_major, sort_order)
+values
+  ('Islamic New Year', '1 Muharram · start of Hijri year', 1, 1, 'occasion', true, 10),
+  ('Day of Ashura', '10 Muharram · fasting recommended', 1, 10, 'occasion', true, 20),
+  ('Ramadan begins', '1 Ramadan · month of fasting', 9, 1, 'ramadan', true, 30),
+  ('Laylat al-Qadr', 'Last 10 nights of Ramadan', 9, 27, 'ramadan', true, 40),
+  ('Eid al-Fitr', '1 Shawwal · end of Ramadan', 10, 1, 'eid', true, 50),
+  ('Day of Arafah', '9 Dhu al-Hijjah · Hajj', 12, 9, 'hajj', true, 60),
+  ('Eid al-Adha', '10 Dhu al-Hijjah', 12, 10, 'eid', true, 70)
+on conflict (title) do nothing;
+
+-- Prayer history for Insights / History screen (last N days)
+create or replace function public.get_prayer_history(p_days int default 30)
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  from_d date;
+  result json;
+begin
+  if uid is null then
+    return json_build_object('days', '[]'::json);
+  end if;
+
+  from_d := (timezone('utc', now()))::date - greatest(1, least(p_days, 90));
+
+  select coalesce(json_agg(day_row order by day_row->>'date' desc), '[]'::json)
+  into result
+  from (
+    select json_build_object(
+      'date', l.prayer_date,
+      'completed', count(*) filter (where l.status = 'completed'),
+      'total', 5,
+      'prayers', json_agg(
+        json_build_object(
+          'name', l.prayer_name,
+          'status', l.status,
+          'on_time', l.on_time,
+          'completed_at', l.completed_at
+        )
+        order by array_position(
+          array['Fajr','Dhuhr','Asr','Maghrib','Isha'],
+          l.prayer_name
+        )
+      )
+    ) as day_row
+    from public.user_prayer_logs l
+    where l.user_id = uid and l.prayer_date >= from_d
+    group by l.prayer_date
+  ) sub;
+
+  return json_build_object(
+    'from_date', from_d,
+    'days', result
+  );
+end;
+$$;
+
+grant execute on function public.get_prayer_history(int) to authenticated;
+
+-- Upcoming Hijri occasions relative to user's current Hijri month (from app)
+create or replace function public.get_upcoming_islamic_events(
+  p_hijri_month int,
+  p_hijri_day int,
+  p_limit int default 5
+)
+returns setof public.islamic_events
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select *
+  from public.islamic_events e
+  where (
+    e.hijri_month > p_hijri_month
+    or (e.hijri_month = p_hijri_month and e.hijri_day >= p_hijri_day)
+  )
+  order by e.hijri_month, e.hijri_day, e.sort_order
+  limit greatest(1, least(p_limit, 20));
+$$;
+
+grant execute on function public.get_upcoming_islamic_events(int, int, int) to authenticated;
+grant select on public.islamic_events to authenticated;
+
+-- Notification settings with adhan tone
+create or replace function public.upsert_notification_settings(
+  p_prayer_reminders boolean,
+  p_adhan_sound boolean,
+  p_adhan_all_prayers boolean,
+  p_pre_prayer_minutes int,
+  p_focus_alerts boolean,
+  p_streak_milestones boolean,
+  p_adhan_tone text default 'default'
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.user_notification_settings (
+    user_id,
+    prayer_reminders,
+    adhan_sound,
+    adhan_all_prayers,
+    pre_prayer_minutes,
+    focus_alerts,
+    streak_milestones,
+    adhan_tone
+  )
+  values (
+    auth.uid(),
+    p_prayer_reminders,
+    p_adhan_sound,
+    p_adhan_all_prayers,
+    p_pre_prayer_minutes,
+    p_focus_alerts,
+    p_streak_milestones,
+    coalesce(p_adhan_tone, 'default')
+  )
+  on conflict (user_id) do update set
+    prayer_reminders = excluded.prayer_reminders,
+    adhan_sound = excluded.adhan_sound,
+    adhan_all_prayers = excluded.adhan_all_prayers,
+    pre_prayer_minutes = excluded.pre_prayer_minutes,
+    focus_alerts = excluded.focus_alerts,
+    streak_milestones = excluded.streak_milestones,
+    adhan_tone = excluded.adhan_tone,
+    updated_at = now();
+end;
+$$;
+
+grant execute on function public.upsert_notification_settings(boolean, boolean, boolean, int, boolean, boolean, text) to authenticated;
+
+-- =============================================================================
+-- 14. MORE FEATURES — saved duas, Ramadan fasting (reflections → Section 15)
+-- =============================================================================
+
+create table if not exists public.user_saved_duas (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  title text not null,
+  arabic text not null default '',
+  transliteration text not null default '',
+  translation text not null default '',
+  category text not null default 'general',
+  created_at timestamptz not null default now(),
+  constraint user_saved_duas_unique unique (user_id, title, arabic)
+);
+
+create index if not exists user_saved_duas_user_idx
+  on public.user_saved_duas (user_id, created_at desc);
+
+alter table public.user_saved_duas enable row level security;
+
+drop policy if exists "Saved duas select own" on public.user_saved_duas;
+create policy "Saved duas select own"
+  on public.user_saved_duas for select using (auth.uid() = user_id);
+
+drop policy if exists "Saved duas insert own" on public.user_saved_duas;
+create policy "Saved duas insert own"
+  on public.user_saved_duas for insert with check (auth.uid() = user_id);
+
+drop policy if exists "Saved duas delete own" on public.user_saved_duas;
+create policy "Saved duas delete own"
+  on public.user_saved_duas for delete using (auth.uid() = user_id);
+
+-- Ramadan / voluntary fasting log
+create table if not exists public.user_fasting_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  fast_date date not null default (timezone('utc', now()))::date,
+  completed boolean not null default true,
+  notes text default '',
+  created_at timestamptz not null default now(),
+  constraint user_fasting_logs_unique unique (user_id, fast_date)
+);
+
+create index if not exists user_fasting_logs_user_idx
+  on public.user_fasting_logs (user_id, fast_date desc);
+
+alter table public.user_fasting_logs enable row level security;
+
+drop policy if exists "Fasting select own" on public.user_fasting_logs;
+create policy "Fasting select own"
+  on public.user_fasting_logs for select using (auth.uid() = user_id);
+
+drop policy if exists "Fasting insert own" on public.user_fasting_logs;
+create policy "Fasting insert own"
+  on public.user_fasting_logs for insert with check (auth.uid() = user_id);
+
+drop policy if exists "Fasting update own" on public.user_fasting_logs;
+create policy "Fasting update own"
+  on public.user_fasting_logs for update using (auth.uid() = user_id);
+
+drop policy if exists "Fasting delete own" on public.user_fasting_logs;
+create policy "Fasting delete own"
+  on public.user_fasting_logs for delete using (auth.uid() = user_id);
+
+create or replace function public.toggle_fasting_day(p_date date default null)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := coalesce(p_date, (timezone('utc', now()))::date);
+  existed boolean;
+begin
+  select exists (
+    select 1 from public.user_fasting_logs
+    where user_id = auth.uid() and fast_date = d and completed = true
+  ) into existed;
+
+  if existed then
+    delete from public.user_fasting_logs
+    where user_id = auth.uid() and fast_date = d;
+    return false;
+  end if;
+
+  insert into public.user_fasting_logs (user_id, fast_date, completed)
+  values (auth.uid(), d, true)
+  on conflict (user_id, fast_date)
+  do update set completed = true, created_at = now();
+
+  return true;
+end;
+$$;
+
+grant execute on function public.toggle_fasting_day(date) to authenticated;
+
+create or replace function public.get_ramadan_fasting_stats(p_days int default 30)
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  from_d date;
+  done int;
+begin
+  if uid is null then return '{}'::json; end if;
+  from_d := (timezone('utc', now()))::date - greatest(1, least(p_days, 60));
+
+  select count(*)::int into done
+  from public.user_fasting_logs
+  where user_id = uid and fast_date >= from_d and completed = true;
+
+  return json_build_object(
+    'fasting_days', done,
+    'from_date', from_d
+  );
+end;
+$$;
+
+grant execute on function public.get_ramadan_fasting_stats(int) to authenticated;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_saved_duas;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_fasting_logs;
+exception when duplicate_object then null;
+end $$;
+
+alter table public.user_saved_duas replica identity full;
+alter table public.user_fasting_logs replica identity full;
+
+-- =============================================================================
+-- 15. PRAYER REFLECTIONS — notes / gratitude after salah (per user)
+-- =============================================================================
+
+create table if not exists public.user_prayer_reflections (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  reflect_date date not null default (timezone('utc', now()))::date,
+  prayer_name text not null default 'Daily',
+  note text not null default '',
+  mood int,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint user_prayer_reflections_prayer_check
+    check (prayer_name in ('Daily', 'Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha')),
+  constraint user_prayer_reflections_mood_check
+    check (mood is null or (mood >= 1 and mood <= 5)),
+  constraint user_prayer_reflections_unique_day
+    unique (user_id, reflect_date, prayer_name)
+);
+
+create index if not exists user_prayer_reflections_user_date_idx
+  on public.user_prayer_reflections (user_id, reflect_date desc);
+
+alter table public.user_prayer_reflections enable row level security;
+
+drop policy if exists "Reflections select own" on public.user_prayer_reflections;
+create policy "Reflections select own"
+  on public.user_prayer_reflections for select using (auth.uid() = user_id);
+
+drop policy if exists "Reflections insert own" on public.user_prayer_reflections;
+create policy "Reflections insert own"
+  on public.user_prayer_reflections for insert with check (auth.uid() = user_id);
+
+drop policy if exists "Reflections update own" on public.user_prayer_reflections;
+create policy "Reflections update own"
+  on public.user_prayer_reflections for update using (auth.uid() = user_id);
+
+drop policy if exists "Reflections delete own" on public.user_prayer_reflections;
+create policy "Reflections delete own"
+  on public.user_prayer_reflections for delete using (auth.uid() = user_id);
+
+drop trigger if exists user_prayer_reflections_set_updated_at on public.user_prayer_reflections;
+create trigger user_prayer_reflections_set_updated_at
+  before update on public.user_prayer_reflections
+  for each row execute function public.set_updated_at();
+
+create or replace function public.upsert_prayer_reflection(
+  p_prayer_name text default 'Daily',
+  p_note text default '',
+  p_mood int default null,
+  p_reflect_date date default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  rid uuid;
+  d date := coalesce(p_reflect_date, (timezone('utc', now()))::date);
+  pname text := coalesce(nullif(trim(p_prayer_name), ''), 'Daily');
+begin
+  if pname not in ('Daily', 'Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha') then
+    pname := 'Daily';
+  end if;
+
+  insert into public.user_prayer_reflections (
+    user_id, reflect_date, prayer_name, note, mood
+  )
+  values (auth.uid(), d, pname, coalesce(p_note, ''), p_mood)
+  on conflict (user_id, reflect_date, prayer_name)
+  do update set
+    note = excluded.note,
+    mood = excluded.mood,
+    updated_at = now()
+  returning id into rid;
+
+  return rid;
+end;
+$$;
+
+grant execute on function public.upsert_prayer_reflection(text, text, int, date) to authenticated;
+
+create or replace function public.get_prayer_reflections(p_days int default 14)
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  from_d date;
+  rows json;
+begin
+  if uid is null then
+    return json_build_object('reflections', '[]'::json);
+  end if;
+
+  from_d := (timezone('utc', now()))::date - greatest(1, least(p_days, 90));
+
+  select coalesce(json_agg(row_to_json(t) order by t.reflect_date desc, t.prayer_name), '[]'::json)
+  into rows
+  from (
+    select
+      id,
+      reflect_date,
+      prayer_name,
+      note,
+      mood,
+      created_at,
+      updated_at
+    from public.user_prayer_reflections
+    where user_id = uid and reflect_date >= from_d
+    order by reflect_date desc, prayer_name
+  ) t;
+
+  return json_build_object('from_date', from_d, 'reflections', rows);
+end;
+$$;
+
+grant execute on function public.get_prayer_reflections(int) to authenticated;
+
+create or replace function public.delete_prayer_reflection(p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  delete from public.user_prayer_reflections
+  where id = p_id and user_id = auth.uid();
+end;
+$$;
+
+grant execute on function public.delete_prayer_reflection(uuid) to authenticated;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.user_prayer_reflections;
+exception when duplicate_object then null;
+end $$;
+
+alter table public.user_prayer_reflections replica identity full;
+
+-- =============================================================================
+-- 16. MORE ISLAMIC EVENTS (idempotent re-seed)
+-- =============================================================================
+
+insert into public.islamic_events (title, description, hijri_month, hijri_day, category, is_major, sort_order)
+values
+  ('Mawlid an-Nabi', '12 Rabi al-Awwal · birth of the Prophet ﷺ', 3, 12, 'occasion', false, 15),
+  ('Isra and Miraj', '27 Rajab', 7, 27, 'occasion', false, 25),
+  ('Mid-Sha''ban', '15 Sha''ban', 8, 15, 'occasion', false, 35),
+  ('First 10 days of Dhul Hijjah', 'Recommended fasting & good deeds', 12, 1, 'hajj', true, 55),
+  ('Tasua', '9 Muharram', 1, 9, 'occasion', false, 18),
+  ('Arbaeen', '20 Safar', 2, 20, 'occasion', false, 22),
+  ('Six days of Shawwal', 'Fasting after Eid al-Fitr', 10, 2, 'occasion', false, 52)
+on conflict (title) do nothing;
+
+-- List fasting days for Ramadan hub calendar
+create or replace function public.get_fasting_days(p_days int default 60)
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  from_d date;
+  days json;
+begin
+  if uid is null then return '[]'::json; end if;
+
+  from_d := (timezone('utc', now()))::date - greatest(1, least(p_days, 120));
+
+  select coalesce(json_agg(fast_date order by fast_date desc), '[]'::json)
+  into days
+  from public.user_fasting_logs
+  where user_id = uid
+    and fast_date >= from_d
+    and completed = true;
+
+  return days;
+end;
+$$;
+
+grant execute on function public.get_fasting_days(int) to authenticated;
+
+-- =============================================================================
+-- 17. BACKFILL — run once for accounts created before Sections 12–15
+-- =============================================================================
+
+create or replace function public.backfill_all_existing_users()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid;
+begin
+  for uid in select id from auth.users loop
+    perform public.seed_user_home_data(uid);
+    perform public.seed_default_tasbeeh(uid);
+
+    insert into public.user_notification_settings (user_id)
+    values (uid)
+    on conflict (user_id) do nothing;
+  end loop;
+end;
+$$;
+
+-- Run this once in SQL Editor (safe to re-run):
+-- select public.backfill_all_existing_users();
+
+-- Or per-user:
+-- select public.seed_user_home_data(id) from auth.users;
+-- select public.seed_default_tasbeeh(id) from auth.users;
+
+-- Notification rows only:
+-- insert into public.user_notification_settings (user_id)
+-- select id from auth.users
+-- on conflict (user_id) do nothing;
+
+-- Streak recalculates per user when they complete a prayer in the app (auth required).
